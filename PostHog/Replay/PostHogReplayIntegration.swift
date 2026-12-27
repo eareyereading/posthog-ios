@@ -359,7 +359,9 @@
         }
 
         private func tryStartScreenshotRender() -> Bool {
-            // Drop overlapping screenshot renders instead of queueing them up behind slow renders.
+            // Drop overlapping screenshots instead of queueing them up behind slow ones. The slot covers
+            // the render and the encode: each queued frame holds a full-window bitmap, so releasing it
+            // at enqueue lets bitmaps pile up without bound whenever encoding is slower than capturing.
             screenshotRenderLock.withLock {
                 if isScreenshotRenderInFlight {
                     return false
@@ -712,7 +714,8 @@
             screenName: String?,
             postHog: PostHogSDK,
             timestampDate: Date,
-            episodeFirstFrame: Bool = false
+            episodeFirstFrame: Bool = false,
+            onProcessed: (() -> Void)? = nil
         ) {
             let timestamp = timestampDate.toMillis()
 
@@ -727,6 +730,9 @@
             }
 
             PostHogReplayIntegration.dispatchQueue.async {
+                // Runs on every exit below, including the ones that drop the frame.
+                defer { onProcessed?() }
+
                 // always make sure we have a fresh session id at correct timestamp
                 guard let sessionId = postHog.sessionManager.getSessionId(at: timestampDate) else {
                     return
@@ -1156,7 +1162,8 @@
             return ScreenshotCapture(wireframe: wireframe, windowSize: window.bounds.size, timestampDate: Date(), image: image)
         }
 
-        @discardableResult
+        /// Returns true once the frame is queued; the queued work then releases the screenshot slot.
+        /// On false nothing was queued and the caller still owns the slot.
         private func renderAndEnqueueScreenshot(
             _ wireframe: RRWireframe,
             window: UIWindow,
@@ -1183,7 +1190,8 @@
                     screenName: screenName,
                     postHog: postHog,
                     timestampDate: timestampDate,
-                    episodeFirstFrame: episodeFirstFrame
+                    episodeFirstFrame: episodeFirstFrame,
+                    onProcessed: { [weak self] in self?.finishScreenshotRender() }
                 )
                 return true
             }
@@ -1198,7 +1206,12 @@
             preferFidelityRenderer: Bool = true,
             overrideMaskRects: [CGRect]? = nil
         ) -> Bool {
-            defer { finishScreenshotRender() }
+            var isEnqueued = false
+            defer {
+                if !isEnqueued {
+                    finishScreenshotRender()
+                }
+            }
 
             // Ahead of the render, not just after it: collect() now renders the image, so a session
             // that stopped between the snapshot trigger and here would otherwise pay for a
@@ -1225,7 +1238,7 @@
                 return false
             }
 
-            return renderAndEnqueueScreenshot(
+            isEnqueued = renderAndEnqueueScreenshot(
                 screenshotCapture.wireframe,
                 window: window,
                 windowSize: screenshotCapture.windowSize,
@@ -1235,6 +1248,7 @@
                 image: screenshotCapture.image,
                 episodeFirstFrame: episodeFirstFrame
             )
+            return isEnqueued
         }
 
         /// Check if any view controller in the hierarchy is animating a transition
@@ -1535,7 +1549,12 @@
         /// which is main-only, and this path's other reads already sit inside `main.sync`.
         @discardableResult
         private func performBracketedBackgroundCapture(window: UIWindow, screenName: String?, postHog: PostHogSDK) -> Bool {
-            defer { finishScreenshotRender() }
+            var isEnqueued = false
+            defer {
+                if !isEnqueued {
+                    finishScreenshotRender()
+                }
+            }
 
             let before = DispatchQueue.main.sync { self.collectMaskedRegions(in: window) }
             // Off-main on purpose, and the reason this mode exists: drawHierarchy on main was too
@@ -1558,7 +1577,7 @@
                 return false
             }
 
-            return renderAndEnqueueScreenshot(
+            isEnqueued = renderAndEnqueueScreenshot(
                 capture.wireframe,
                 window: window,
                 windowSize: capture.windowSize,
@@ -1567,6 +1586,7 @@
                 timestampDate: capture.timestampDate,
                 image: image
             )
+            return isEnqueued
         }
 
         /// Settle-then-shoot: after one display-pipeline depth, unchanged mask geometry proves the

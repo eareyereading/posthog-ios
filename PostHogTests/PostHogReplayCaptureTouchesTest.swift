@@ -134,5 +134,37 @@
             #expect(snapshots.touches.isEmpty)
             #expect(sut.isSessionReplayActive())
         }
+
+        @Test("A screenshot still waiting to be encoded blocks the next one")
+        func pendingEncodeBlocksNextScreenshot() async throws {
+            let (sut, integration, snapshots) = try makeSut()
+            defer { sut.close() }
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = UIViewController()
+            window.rootViewController?.view.backgroundColor = .red
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+
+            PostHogReplayIntegration.dispatchQueue.suspend()
+            let first = integration.captureBridgeSnapshot(episodeFirstFrame: false, window: window)
+            let second = integration.captureBridgeSnapshot(episodeFirstFrame: false, window: window)
+            PostHogReplayIntegration.dispatchQueue.resume()
+            #expect(first)
+            #expect(!second)
+
+            // The second and third frames are unchanged, so they leave through the dedup exit. That
+            // exit has to free the slot too, or recording would stop for good.
+            for _ in 0 ..< 2 {
+                await drainReplayQueue()
+                #expect(integration.captureBridgeSnapshot(episodeFirstFrame: false, window: window))
+            }
+            await drainReplayQueue()
+            #expect(snapshots.screenshots.count == 1)
+
+            window.rootViewController?.view.backgroundColor = .blue
+            #expect(integration.captureBridgeSnapshot(episodeFirstFrame: true, window: window))
+            await drainReplayQueue()
+            #expect(snapshots.screenshots.count == 2)
+        }
     }
 #endif
