@@ -30,6 +30,10 @@
             }
         }
 
+        private final class SilentViewLayoutPublisher: ViewLayoutPublishing {
+            let onViewLayout = PostHogThrottledMulticastCallback<Void>()
+        }
+
         private final class Snapshots {
             private let lock = NSLock()
             private var values: [[String: Any]] = []
@@ -165,6 +169,41 @@
             #expect(integration.captureBridgeSnapshot(episodeFirstFrame: true, window: window))
             await drainReplayQueue()
             #expect(snapshots.screenshots.count == 2)
+        }
+
+        @Test("A layout snapshot dropped during an encode is retried afterwards")
+        func droppedLayoutSnapshotIsRetried() async throws {
+            // The test window's own layout passes would trigger snapshots too.
+            let layoutPublisher = DI.main.viewLayoutPublisher
+            DI.main.viewLayoutPublisher = SilentViewLayoutPublisher()
+            defer { DI.main.viewLayoutPublisher = layoutPublisher }
+            let (sut, integration, _) = try makeSut()
+            defer { sut.close() }
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = UIViewController()
+            window.rootViewController?.view.backgroundColor = .red
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            // Counts attempts rather than frames: without a window scene every render is identical, so
+            // the retried frame is dropped as unchanged.
+            var attempts = 0
+            integration.currentWindowProvider = { [weak window] in
+                attempts += 1
+                return window
+            }
+
+            PostHogReplayIntegration.dispatchQueue.suspend()
+            let first = integration.captureBridgeSnapshot(episodeFirstFrame: false, window: window)
+            integration.snapshot()
+            #expect(first)
+            #expect(attempts == 1)
+            PostHogReplayIntegration.dispatchQueue.resume()
+
+            await drainReplayQueue()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            #expect(attempts == 2)
         }
     }
 #endif

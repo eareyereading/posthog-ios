@@ -42,6 +42,11 @@
 
         private let screenshotRenderLock = NSLock()
         private var isScreenshotRenderInFlight = false
+        /// A layout-triggered snapshot was dropped while the slot was taken; take one when it frees up.
+        private var needsSnapshotAfterRender = false
+
+        /// Replaced in tests, which have no window scene to find the current window in.
+        var currentWindowProvider: () -> UIWindow? = { UIApplication.getCurrentWindow() }
 
         private let eventTriggersLock = NSLock()
         private var eventTriggers: [String]?
@@ -358,12 +363,18 @@
             }
         }
 
-        private func tryStartScreenshotRender() -> Bool {
+        /// [retryWhenFree] takes a snapshot once the slot is released if it is busy now. The dropped
+        /// trigger may be the last one before the screen goes still, and without the retry the replay
+        /// would keep showing the previous screen.
+        private func tryStartScreenshotRender(retryWhenFree: Bool = false) -> Bool {
             // Drop overlapping screenshots instead of queueing them up behind slow ones. The slot covers
             // the render and the encode: each queued frame holds a full-window bitmap, so releasing it
             // at enqueue lets bitmaps pile up without bound whenever encoding is slower than capturing.
             screenshotRenderLock.withLock {
                 if isScreenshotRenderInFlight {
+                    if retryWhenFree {
+                        needsSnapshotAfterRender = true
+                    }
                     return false
                 }
 
@@ -373,8 +384,13 @@
         }
 
         private func finishScreenshotRender() {
-            screenshotRenderLock.withLock {
+            let needsSnapshot = screenshotRenderLock.withLock {
                 isScreenshotRenderInFlight = false
+                defer { needsSnapshotAfterRender = false }
+                return needsSnapshotAfterRender
+            }
+            if needsSnapshot {
+                DispatchQueue.main.async { [weak self] in self?.snapshot() }
             }
         }
 
@@ -1619,12 +1635,12 @@
             }
         }
 
-        @objc private func snapshot() {
+        @objc func snapshot() {
             guard let postHog, postHog.isSessionReplayActive() else {
                 return
             }
 
-            guard let window = UIApplication.getCurrentWindow() else {
+            guard let window = currentWindowProvider() else {
                 return
             }
 
@@ -1642,7 +1658,7 @@
             }
 
             if postHog.config.sessionReplayConfig.screenshotMode {
-                guard tryStartScreenshotRender() else {
+                guard tryStartScreenshotRender(retryWhenFree: true) else {
                     return
                 }
 

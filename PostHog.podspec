@@ -35,6 +35,9 @@ Pod::Spec.new do |s|
     # verification when the build setting is NO, so pass the compiler flag as well.
     'SWIFT_VERIFY_EMITTED_MODULE_INTERFACE' => 'NO',
     'OTHER_SWIFT_FLAGS' => '$(inherited) -no-verify-emitted-module-interface',
+    # Session Replay encodes full-screen screenshots with the vendored libwebp. Unoptimized, one
+    # frame takes seconds, so Debug builds would drop most of the recording.
+    'GCC_OPTIMIZATION_LEVEL[config=Debug]' => 's',
     'HEADER_SEARCH_PATHS' => '$(inherited) "${PODS_TARGET_SRCROOT}/vendor/PHPLCrashReporter/Source"',
     'SWIFT_INCLUDE_PATHS' => '$(inherited) "${PODS_TARGET_SRCROOT}/PostHog/PrivateModules/phlibwebp" "${PODS_TARGET_SRCROOT}/PostHog/PrivateModules/PHPLCrashReporter" "${PODS_TARGET_SRCROOT}/PostHog/PrivateModules/PostHogObjCExceptionSupport"'
   }
